@@ -460,6 +460,12 @@ STDMETHODIMP ModelThumbnail::Initialize(IStream* pstream, DWORD grfMode)
                     DeleteFile(tempFileName);
 
                     m_filePath = m_filePath.append(tempFileName);
+                    // Unique per request: the deleted temp name can be handed out again to another process.
+                    static volatile LONG s_requestCounter = 0;
+                    m_filePath.replace_filename(m_filePath.stem().wstring() + L"_" +
+                        std::to_wstring(GetCurrentProcessId()) + L"_" +
+                        std::to_wstring(GetTickCount64()) + L"_" +
+                        std::to_wstring(InterlockedIncrement(&s_requestCounter)));
                     m_filePath = m_filePath.replace_extension(inferredExt);
 
                     myfile = fopen(m_filePath.string().c_str(), "wb+");

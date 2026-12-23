@@ -164,7 +164,7 @@ bool GLBTextureExtractor::ExtractTextures(
                                                byte_length, byte_offset);
 
                                 // Extract texture data
-                                if (byte_offset + byte_length <= (int)bin_data.size()) {
+                                if (byte_offset >= 0 && byte_length > 0 && (size_t)byte_offset + (size_t)byte_length <= bin_data.size()) {
                                     const uint8_t* texture_data = bin_data.data() + byte_offset;
 
                                     try {
@@ -213,7 +213,7 @@ bool GLBTextureExtractor::ExtractTextures(
                                 int byte_offset = buffer_view.value("byteOffset", 0);
                                 int byte_length = buffer_view["byteLength"];
                                 utility::LogInfo("[GLBTextureExtractor]     (MR) Extracting {} bytes from offset {}", byte_length, byte_offset);
-                                if (byte_offset + byte_length <= (int)bin_data.size()) {
+                                if (byte_offset >= 0 && byte_length > 0 && (size_t)byte_offset + (size_t)byte_length <= bin_data.size()) {
                                     const uint8_t* texture_data = bin_data.data() + byte_offset;
                                     try {
                                         auto img = decode_to_image(mime_type, texture_data, byte_length);
