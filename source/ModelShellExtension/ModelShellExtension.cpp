@@ -177,6 +177,69 @@ void DeleteRegistryTreeIfExists(HKEY root, const std::wstring& subKey)
 {
     RegDeleteTree(root, subKey.c_str());
 }
+
+const wchar_t* kProxyClsid = L"{5B0D6C0E-3E0B-4B57-9A1D-6C2F0E7B41D1}";
+const wchar_t* kServerClsid = L"{5B0D6C0E-3E0B-4B57-9A1D-6C2F0E7B41D2}";
+const wchar_t* kThumbnailHandlerKeys[] = { L"{E357FCCD-A995-4576-B01F-234630154E96}", L"{BB2E617C-0920-11D1-9A0B-00C04FC2D6C1}" };
+
+// Formats that usually keep their textures in separate files use the proxy, which knows
+// the path of the model. Without the proxy DLL they keep the stream handler.
+void RegisterPathThumbnails()
+{
+    const std::filesystem::path proxyPath = std::filesystem::path(g_DllModelName).replace_filename(L"ModelThumbnailProxy.dll");
+    std::error_code error;
+    if (!std::filesystem::exists(proxyPath, error))
+    {
+        return;
+    }
+
+    const std::wstring classes = L"Software\\Classes\\";
+    const std::wstring proxyKey = classes + L"CLSID\\" + kProxyClsid;
+    const std::wstring serverKey = classes + L"CLSID\\" + kServerClsid;
+    const DWORD disableIsolation = 1;
+
+    bool ok = TryWriteDefaultRegistryString(HKEY_CURRENT_USER, serverKey, L"NCrews Model Thumbnail Renderer")
+        && TryWriteRegistryStringValue(HKEY_CURRENT_USER, serverKey, L"AppID", kServerClsid)
+        && TryWriteDefaultRegistryString(HKEY_CURRENT_USER, serverKey + L"\\InprocServer32", g_DllModelName)
+        && TryWriteRegistryStringValue(HKEY_CURRENT_USER, serverKey + L"\\InprocServer32", L"ThreadingModel", L"Apartment")
+        && TryWriteRegistryStringValue(HKEY_CURRENT_USER, classes + L"AppID\\" + kServerClsid, L"DllSurrogate", L"")
+        && TryWriteDefaultRegistryString(HKEY_CURRENT_USER, proxyKey, L"NCrews Model Thumbnail Proxy")
+        && TryWriteDefaultRegistryString(HKEY_CURRENT_USER, proxyKey + L"\\InprocServer32", proxyPath.wstring())
+        && TryWriteRegistryStringValue(HKEY_CURRENT_USER, proxyKey + L"\\InprocServer32", L"ThreadingModel", L"Apartment")
+        && (ERROR_SUCCESS == RegSetKeyValueW(HKEY_CURRENT_USER, proxyKey.c_str(), L"DisableProcessIsolation", REG_DWORD, &disableIsolation, sizeof(disableIsolation)));
+    if (!ok)
+    {
+        return;
+    }
+
+    for (const wchar_t* extension : { L".fbx", L".obj" })
+    {
+        for (const wchar_t* handlerKey : kThumbnailHandlerKeys)
+        {
+            TryWriteDefaultRegistryString(HKEY_CURRENT_USER, classes + extension + L"\\ShellEx\\" + handlerKey, kProxyClsid);
+        }
+    }
+}
+
+void UnregisterPathThumbnails()
+{
+    const std::wstring classes = L"Software\\Classes\\";
+    for (const wchar_t* extension : { L".fbx", L".obj" })
+    {
+        for (const wchar_t* handlerKey : kThumbnailHandlerKeys)
+        {
+            const std::wstring key = classes + extension + L"\\ShellEx\\" + handlerKey;
+            std::wstring value;
+            if (TryReadRegistryStringValue(HKEY_CURRENT_USER, key, nullptr, value) && (value == kProxyClsid))
+            {
+                DeleteRegistryTreeIfExists(HKEY_CURRENT_USER, key);
+            }
+        }
+    }
+    DeleteRegistryTreeIfExists(HKEY_CURRENT_USER, classes + L"CLSID\\" + kProxyClsid);
+    DeleteRegistryTreeIfExists(HKEY_CURRENT_USER, classes + L"CLSID\\" + kServerClsid);
+    DeleteRegistryTreeIfExists(HKEY_CURRENT_USER, classes + L"AppID\\" + kServerClsid);
+}
 }
 
 void model_print_fcn(const std::string& logString)
@@ -298,7 +361,7 @@ HRESULT DllGetClassObject(_In_ REFCLSID clsid, _In_ REFIID riid, _Outptr_ LPVOID
         }
     }
 
-    if (IsEqualCLSID(clsid, ModelThumbnailGUID))
+    if (IsEqualCLSID(clsid, ModelThumbnailGUID) || IsEqualCLSID(clsid, ModelThumbnailServerGUID))
     {
         ModelClassFactory* nCF = new ModelClassFactory();
         if (nCF)
@@ -883,6 +946,8 @@ HRESULT DllRegisterServer()
         RegCloseKey(hkey);
     }
 
+    RegisterPathThumbnails();
+
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
     // Additional notification for thumbnail cache refresh on Windows 11
     SHChangeNotify(SHCNE_UPDATEIMAGE, SHCNF_DWORD | SHCNF_FLUSH, NULL, NULL);
@@ -1195,6 +1260,8 @@ HRESULT DllUnregisterServer()
         RegCloseKey(hkey);
     }
 
+
+    UnregisterPathThumbnails();
 
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
 

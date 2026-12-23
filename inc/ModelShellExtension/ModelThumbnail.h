@@ -117,6 +117,7 @@ private:
 
     long        m_ObjRefCount = 0;
     std::filesystem::path  m_filePath;
+    bool m_isTempCopy = false; // only a copy made by this class may be deleted
     UINT m_idCmdFirst = 0;
     IUnknown* m_pSite = nullptr;
     NCrewsImageGen::AppSettings m_imageGenSettings;

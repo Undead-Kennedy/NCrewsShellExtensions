@@ -31,6 +31,11 @@
 #include "Renderers/RenderGLTFToImage.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <set>
+#include <sstream>
 
 #ifndef NCRAFT_ENABLE_GLB_TEXTURE_EXTRACTOR
 #define NCRAFT_ENABLE_GLB_TEXTURE_EXTRACTOR 1
@@ -73,7 +78,7 @@ bool BuildSingleMeshModelFromTriangleMesh(const std::filesystem::path& filePath,
 
     visualization::rendering::TriangleMeshModel::MeshInfo meshInfo;
     meshInfo.mesh = std::make_shared<geometry::TriangleMesh>(std::move(mesh));
-    meshInfo.mesh_name = filePath.filename().string();
+    meshInfo.mesh_name = filePath.filename().u8string();
     meshInfo.material_idx = 0;
     outModel.meshes_.push_back(meshInfo);
 
@@ -168,12 +173,207 @@ void FrameCamera(Open3DScene& scene, const Eigen::Vector3d& viewDirection, int w
     scene.GetCamera()->LookAt(center.cast<float>(), eye.cast<float>(), Eigen::Vector3f(0, 1, 0));
 }
 
+std::size_t CountAlbedoImages(const visualization::rendering::TriangleMeshModel& model)
+{
+    return std::count_if(model.materials_.begin(), model.materials_.end(),
+        [](const auto& material) { return material.albedo_img && material.albedo_img->HasData(); });
+}
+
+// Returns the texture paths written in an FBX file, as stored there (UTF-8).
+std::set<std::string> ReadTextureReferences(const std::string& data)
+{
+    std::set<std::string> references;
+    std::string lower = data;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+        [](char ch) { return ((ch >= 'A') && (ch <= 'Z')) ? char(ch + 32) : ch; });
+
+    for (const char* extension : { ".png", ".jpg", ".jpeg" })
+    {
+        const std::size_t extensionLength = std::strlen(extension);
+        for (std::size_t end = lower.find(extension); end != std::string::npos; end = lower.find(extension, end + 1))
+        {
+            std::size_t start = end;
+            while ((start > 0) && (end - start < 1024) && (static_cast<unsigned char>(data[start - 1]) >= 32) &&
+                   !std::strchr("\"<>|*?", data[start - 1]))
+            {
+                --start;
+            }
+            if (start < end)
+            {
+                references.insert(data.substr(start, end - start + extensionLength));
+            }
+        }
+    }
+    return references;
+}
+
+// Returns the rest of each line that starts with one of the keywords (OBJ and MTL files).
+std::vector<std::string> ReadStatements(const std::string& data, const std::string& keywordPrefix)
+{
+    std::vector<std::string> values;
+    std::istringstream lines(data);
+    for (std::string line; std::getline(lines, line);)
+    {
+        const std::size_t start = line.find_first_not_of(" \t");
+        if ((start == std::string::npos) || (line.compare(start, keywordPrefix.size(), keywordPrefix) != 0))
+        {
+            continue;
+        }
+        const std::size_t value = line.find_first_not_of(" \t", line.find_first_of(" \t", start));
+        const std::size_t last = line.find_last_not_of(" \t\r");
+        if ((value != std::string::npos) && (value <= last))
+        {
+            values.push_back(line.substr(value, last - value + 1));
+        }
+    }
+    return values;
+}
+
+std::string ReadWholeFile(const std::filesystem::path& path)
+{
+    std::ifstream file(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+}
+
+// Looks for a file name in the folders around the model: its subfolders, then the parent
+// and grandparent folders with their direct subfolders.
+std::filesystem::path FindNearby(const std::filesystem::path& modelFolder, const std::filesystem::path& fileName)
+{
+    constexpr int kMaxFoldersPerLevel = 64;
+    std::error_code error;
+    std::filesystem::path folder = modelFolder;
+    for (int level = 0; level < 3; ++level)
+    {
+        if (std::filesystem::is_regular_file(folder / fileName, error))
+        {
+            return folder / fileName;
+        }
+        int visited = 0;
+        for (std::filesystem::directory_iterator it(folder, std::filesystem::directory_options::skip_permission_denied, error), last;
+             !error && (it != last) && (visited < kMaxFoldersPerLevel); it.increment(error))
+        {
+            std::error_code entryError;
+            if (it->is_directory(entryError))
+            {
+                ++visited;
+                if (std::filesystem::is_regular_file(it->path() / fileName, entryError))
+                {
+                    return it->path() / fileName;
+                }
+            }
+        }
+        if (!folder.has_parent_path() || (folder.parent_path() == folder))
+        {
+            break;
+        }
+        folder = folder.parent_path();
+    }
+    return {};
+}
+
+// Open3D finds a texture only at the exact place the model names, and cannot open images in
+// folders with non-ASCII names. Copy the model and its textures, which asset packs often
+// keep in a neighbouring folder, to a temp folder and load them from there.
+void FindNearbyTextures(const std::filesystem::path& filePath, visualization::rendering::TriangleMeshModel& model)
+{
+    constexpr std::uintmax_t kMaxFileBytes = 128ULL * 1024ULL * 1024ULL;
+    namespace fs = std::filesystem;
+    const std::size_t found = CountAlbedoImages(model);
+    std::error_code error;
+    if ((found == model.materials_.size()) || (fs::file_size(filePath, error) > kMaxFileBytes) || error)
+    {
+        return;
+    }
+
+    static volatile LONG s_stageCounter = 0;
+    const fs::path stage = fs::temp_directory_path() / (L"ncmodel_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+        std::to_wstring(GetTickCount64()) + L"_" + std::to_wstring(InterlockedIncrement(&s_stageCounter)));
+    try
+    {
+        const std::string data = ReadWholeFile(filePath);
+
+        // Deep enough for references such as ..\\..\\Textures\\x.png to stay inside the stage
+        const fs::path modelFolder = stage / "a" / "b" / "c" / "d";
+        fs::create_directories(modelFolder);
+        std::set<std::string> references;
+        if (GetLowerFileExtension(filePath) == ".obj")
+        {
+            for (const std::string& library : ReadStatements(data, "mtllib"))
+            {
+                const fs::path name = fs::u8path(library).filename();
+                const fs::path source = filePath.parent_path() / name;
+                if (!fs::is_regular_file(source, error) || (fs::file_size(source, error) > kMaxFileBytes))
+                {
+                    continue;
+                }
+                fs::copy_file(source, modelFolder / name, fs::copy_options::skip_existing, error);
+                for (std::string texture : ReadStatements(ReadWholeFile(source), "map_"))
+                {
+                    if (texture[0] == '-') // options such as "-s 1 1 1" come before the file name
+                    {
+                        texture = texture.substr(texture.find_last_of(" \t") + 1);
+                    }
+                    references.insert(texture);
+                }
+            }
+        }
+        else
+        {
+            references = ReadTextureReferences(data);
+        }
+
+        bool copied = false;
+        for (const std::string& reference : references)
+        {
+            const fs::path stored = fs::u8path(reference);
+            const fs::path source = FindNearby(filePath.parent_path(), stored.filename());
+            if (source.empty() || (fs::file_size(source, error) > kMaxFileBytes) || error)
+            {
+                continue;
+            }
+
+            std::vector<fs::path> targets{ modelFolder / stored.filename() };
+            if (stored.is_relative() && !stored.has_root_path())
+            {
+                const fs::path target = (modelFolder / stored).lexically_normal();
+                const fs::path inside = target.lexically_relative(stage);
+                if (!inside.empty() && (*inside.begin() != ".."))
+                {
+                    targets.push_back(target);
+                }
+            }
+            for (const fs::path& target : targets)
+            {
+                fs::create_directories(target.parent_path());
+                fs::copy_file(source, target, fs::copy_options::skip_existing, error);
+                copied = copied || !error;
+            }
+        }
+
+        if (copied)
+        {
+            const fs::path stagedModel = modelFolder / (L"model" + filePath.extension().wstring());
+            fs::copy_file(filePath, stagedModel);
+            visualization::rendering::TriangleMeshModel reloaded;
+            if (io::ReadTriangleModel(stagedModel.u8string(), reloaded, {}) && (CountAlbedoImages(reloaded) > found))
+            {
+                model = std::move(reloaded);
+            }
+        }
+    }
+    catch (const std::exception& e)
+    {
+        utility::LogInfo("FindNearbyTextures: {}", e.what());
+    }
+    fs::remove_all(stage, error);
+}
+
 bool LoadModelForRender(const std::filesystem::path& filePath,
                         visualization::rendering::TriangleMeshModel& outModel,
                         bool logTextureDebug = false)
 {
     std::string fileExt = GetLowerFileExtension(filePath);
-    utility::LogInfo("LoadModelForRender: begin file={} extension={}", filePath.string().c_str(), fileExt.c_str());
+    utility::LogInfo("LoadModelForRender: begin file={} extension={}", filePath.u8string().c_str(), fileExt.c_str());
 
     if (fileExt == ".stl")
     {
@@ -181,29 +381,29 @@ bool LoadModelForRender(const std::filesystem::path& filePath,
         io::ReadTriangleMeshOptions meshOptions;
         meshOptions.enable_post_processing = true;
 
-        bool meshSuccess = io::ReadTriangleMesh(filePath.string(), stlMesh, meshOptions);
+        bool meshSuccess = io::ReadTriangleMesh(filePath.u8string(), stlMesh, meshOptions);
         if (!meshSuccess)
         {
-            utility::LogInfo("LoadModelForRender: STL read failed for {}", filePath.string().c_str());
+            utility::LogInfo("LoadModelForRender: STL read failed for {}", filePath.u8string().c_str());
             return false;
         }
         const bool builtStlModel = BuildSingleMeshModelFromTriangleMesh(filePath, std::move(stlMesh), outModel);
         if (!builtStlModel)
         {
-            utility::LogInfo("LoadModelForRender: STL mesh conversion failed for {}", filePath.string().c_str());
+            utility::LogInfo("LoadModelForRender: STL mesh conversion failed for {}", filePath.u8string().c_str());
             return false;
         }
 
-        utility::LogInfo("LoadModelForRender: STL read/conversion succeeded for {}", filePath.string().c_str());
+        utility::LogInfo("LoadModelForRender: STL read/conversion succeeded for {}", filePath.u8string().c_str());
         return true;
     }
 
     io::ReadTriangleModelOptions modelOptions;
-    bool modelSuccess = io::ReadTriangleModel(filePath.string(), outModel, modelOptions);
+    bool modelSuccess = io::ReadTriangleModel(filePath.u8string(), outModel, modelOptions);
     if (modelSuccess)
     {
         utility::LogInfo("LoadModelForRender: ReadTriangleModel succeeded for {} (meshes={}, materials={})",
-            filePath.string().c_str(),
+            filePath.u8string().c_str(),
             outModel.meshes_.size(),
             outModel.materials_.size());
     }
@@ -211,26 +411,31 @@ bool LoadModelForRender(const std::filesystem::path& filePath,
     if (!modelSuccess || !HasRenderableGeometry(outModel))
     {
         utility::LogInfo("ReadTriangleModel failed or returned no renderable geometry for {}, trying ReadTriangleMesh fallback...",
-                         filePath.string().c_str());
+                         filePath.u8string().c_str());
 
         geometry::TriangleMesh fallbackMesh;
         io::ReadTriangleMeshOptions fallbackOptions;
         fallbackOptions.enable_post_processing = true;
 
-        bool fallbackSuccess = io::ReadTriangleMesh(filePath.string(), fallbackMesh, fallbackOptions);
+        bool fallbackSuccess = io::ReadTriangleMesh(filePath.u8string(), fallbackMesh, fallbackOptions);
         if (fallbackSuccess &&
             BuildSingleMeshModelFromTriangleMesh(filePath, std::move(fallbackMesh), outModel))
         {
-            utility::LogInfo("ReadTriangleMesh fallback succeeded for {}", filePath.string().c_str());
+            utility::LogInfo("ReadTriangleMesh fallback succeeded for {}", filePath.u8string().c_str());
             utility::LogInfo("LoadModelForRender: fallback produced model for {} (meshes={}, materials={})",
-                filePath.string().c_str(),
+                filePath.u8string().c_str(),
                 outModel.meshes_.size(),
                 outModel.materials_.size());
             return true;
         }
 
-        utility::LogInfo("ReadTriangleMesh fallback failed for {}", filePath.string().c_str());
+        utility::LogInfo("ReadTriangleMesh fallback failed for {}", filePath.u8string().c_str());
         return false;
+    }
+
+    if ((fileExt == ".fbx") || (fileExt == ".obj"))
+    {
+        FindNearbyTextures(filePath, outModel);
     }
 
     if (fileExt == ".glb")
@@ -250,18 +455,18 @@ bool LoadModelForRender(const std::filesystem::path& filePath,
         {
             utility::LogInfo("LoadModelForRender: GLB has missing albedo textures (materials_missing={}) for {}",
                 missingTextureMaterialCount,
-                filePath.string().c_str());
+                filePath.u8string().c_str());
 #if NCRAFT_ENABLE_GLB_TEXTURE_EXTRACTOR
             if (logTextureDebug)
             {
                 utility::LogInfo("[TEXTURE DEBUG] Attempting to extract WebP textures...");
             }
-            GLBTextureExtractor::ExtractTextures(filePath.string(), outModel);
+            GLBTextureExtractor::ExtractTextures(filePath.u8string(), outModel);
 #endif
         }
     }
     utility::LogInfo("LoadModelForRender: completed successfully for {} (extension={})",
-        filePath.string().c_str(),
+        filePath.u8string().c_str(),
         fileExt.c_str());
 
     return true;
@@ -324,9 +529,9 @@ UINT RenderModelsToImages(std::filesystem::path& appPath, std::vector<std::files
     {
         const std::string reqFileExt = GetLowerFileExtension(reqPath);
         utility::LogInfo("RenderModelsToImages: render attempt queued file={} extension={}",
-                         reqPath.string().c_str(),
+                         reqPath.u8string().c_str(),
                          reqFileExt.c_str());
-        utility::LogInfo("Checking image cache for {}", reqPath.string().c_str());
+        utility::LogInfo("Checking image cache for {}", reqPath.u8string().c_str());
 
         NCrewsImageGen::FileProcessPackage toAddResult(reqPath);
 
@@ -339,7 +544,10 @@ UINT RenderModelsToImages(std::filesystem::path& appPath, std::vector<std::files
 
         std::filesystem::file_time_type sourceFiletime = std::filesystem::last_write_time(reqPath);
         std::filesystem::path imagePath = reqPath;
-        imagePath = imagePath.replace_extension(imageSettings.imageFormat);
+        // "_preview" keeps a texture that has the same name as the model from being overwritten
+        imagePath.replace_filename(reqPath.stem().wstring() + L"_preview");
+        imagePath += std::filesystem::path(imageSettings.imageFormat.empty() || (imageSettings.imageFormat[0] == '.')
+            ? imageSettings.imageFormat : "." + imageSettings.imageFormat);
 
         toAddResult.m_ImageName = imagePath;
 
@@ -350,7 +558,7 @@ UINT RenderModelsToImages(std::filesystem::path& appPath, std::vector<std::files
             if (sourceFiletime <= imageFiletime)
             {
                 utility::LogInfo("Skipping image, file up to date: {} (extension={})",
-                                 imagePath.string().c_str(),
+                                 imagePath.u8string().c_str(),
                                  reqFileExt.c_str());
                 toAddResult.m_imageFileCacheOk = true;
             }
@@ -379,7 +587,7 @@ UINT RenderModelsToImages(std::filesystem::path& appPath, std::vector<std::files
             {
                 const std::string renderFileExt = GetLowerFileExtension(outRenderResults[sz].m_FileName);
                 utility::LogInfo("RenderModelsToImages: rendering file={} extension={}",
-                                 outRenderResults[sz].m_FileName.string().c_str(),
+                                 outRenderResults[sz].m_FileName.u8string().c_str(),
                                  renderFileExt.c_str());
                 timer.Start();
                 UINT renderStatus = RenderModelToImage(renderer, imageSettings, outRenderResults[sz]);
@@ -392,7 +600,7 @@ UINT RenderModelsToImages(std::filesystem::path& appPath, std::vector<std::files
 
                 if (renderStatus == 0)
                 {
-                    utility::LogInfo("Render failed for {}", outRenderResults[sz].m_FileName.string().c_str());
+                    utility::LogInfo("Render failed for {}", outRenderResults[sz].m_FileName.u8string().c_str());
                     try
                     {
                         if (std::filesystem::exists(outRenderResults[sz].m_ImageName))
@@ -406,15 +614,15 @@ UINT RenderModelsToImages(std::filesystem::path& appPath, std::vector<std::files
                     }
                     catch (...)
                     {
-                        utility::LogInfo("Failed to inspect/cleanup output image {}", outRenderResults[sz].m_ImageName.string().c_str());
+                        utility::LogInfo("Failed to inspect/cleanup output image {}", outRenderResults[sz].m_ImageName.u8string().c_str());
                     }
                 }
                 else
                 {
-                    utility::LogInfo("Render succeeded for {}", outRenderResults[sz].m_FileName.string().c_str());
+                    utility::LogInfo("Render succeeded for {}", outRenderResults[sz].m_FileName.u8string().c_str());
                 }
             }
-            utility::LogInfo("Load/Render process duration for {}, {}s", outRenderResults[sz].m_FileName.string(), exeTime);
+            utility::LogInfo("Load/Render process duration for {}, {}s", outRenderResults[sz].m_FileName.u8string(), exeTime);
         }
 
         utility::LogInfo("Finished rendering {} files, Total Process Duration: {} seconds", outRenderResults.size(), execExecTotal);
@@ -439,7 +647,7 @@ UINT RenderModelToImage(FilamentRenderer* modelRenderer,
     bool image_written = false;
     visualization::rendering::TriangleMeshModel loaded_model;
     const std::string fileExt = GetLowerFileExtension(fileInfo.m_FileName);
-    utility::LogInfo("RenderModelToImage: begin file={} extension={}", fileInfo.m_FileName.string().c_str(), fileExt.c_str());
+    utility::LogInfo("RenderModelToImage: begin file={} extension={}", fileInfo.m_FileName.u8string().c_str(), fileExt.c_str());
 
     try
     {
@@ -448,13 +656,13 @@ UINT RenderModelToImage(FilamentRenderer* modelRenderer,
     catch (...)
     {
         model_success = false;
-        utility::LogInfo("RenderModelToImage: exception while loading model {}", fileInfo.m_FileName.string().c_str());
+        utility::LogInfo("RenderModelToImage: exception while loading model {}", fileInfo.m_FileName.u8string().c_str());
         return 0;
     }
 
     if (!model_success)
     {
-        utility::LogInfo("RenderModelToImage: model load failed for {} (extension={})", fileInfo.m_FileName.string().c_str(), fileExt.c_str());
+        utility::LogInfo("RenderModelToImage: model load failed for {} (extension={})", fileInfo.m_FileName.u8string().c_str(), fileExt.c_str());
         return 0;
     }
 
@@ -465,7 +673,7 @@ UINT RenderModelToImage(FilamentRenderer* modelRenderer,
         if (scene)
         {
             NormalizeModel(loaded_model);
-            scene->AddModel(fileInfo.m_FileName.string(), loaded_model);
+            scene->AddModel(fileInfo.m_FileName.u8string(), loaded_model);
 
             // Lighting: soften and brighten slightly (IBL + sun)
             scene->SetLighting(Open3DScene::LightingProfile::SOFT_SHADOWS,
@@ -497,15 +705,15 @@ UINT RenderModelToImage(FilamentRenderer* modelRenderer,
                 modelRenderer->EndFrame();
 
                 if (img && img->HasData()) {
-                    if (!io::WriteImage(fileInfo.m_ImageName.string(), *img))
+                    if (!io::WriteImage(fileInfo.m_ImageName.u8string(), *img))
                     {
-                        utility::LogInfo("Failed writing output image {}", fileInfo.m_ImageName.string().c_str());
+                        utility::LogInfo("Failed writing output image {}", fileInfo.m_ImageName.u8string().c_str());
                         return 0;
                     }
                     image_written = true;
                 } else {
                     utility::LogWarning("RenderModelToImage: RenderToImage produced null/empty image for {} (extension={})",
-                        fileInfo.m_FileName.string().c_str(),
+                        fileInfo.m_FileName.u8string().c_str(),
                         fileExt.c_str());
                     return 0;
                 }
@@ -513,19 +721,19 @@ UINT RenderModelToImage(FilamentRenderer* modelRenderer,
             else
             {
                 utility::LogInfo("Skipping render for {} because bounding box extent is zero",
-                                 fileInfo.m_FileName.string().c_str());
+                                 fileInfo.m_FileName.u8string().c_str());
                 return 0;
             }
         }
         else
         {
-            utility::LogInfo("RenderModelToImage: failed to create Open3D scene for {}", fileInfo.m_FileName.string().c_str());
+            utility::LogInfo("RenderModelToImage: failed to create Open3D scene for {}", fileInfo.m_FileName.u8string().c_str());
             return 0;
         }
     }
 
     utility::LogInfo("RenderModelToImage: completed for {} (status={})",
-        fileInfo.m_FileName.string().c_str(),
+        fileInfo.m_FileName.u8string().c_str(),
         image_written ? "success" : "failed");
     return image_written ? 1U : 0U;
 }
@@ -540,7 +748,7 @@ HBITMAP RenderModelToHBITMAP(std::filesystem::path& appPath,
     visualization::rendering::TriangleMeshModel loaded_model;
     std::filesystem::path imagePath = filePath;
     const std::string fileExt = GetLowerFileExtension(filePath);
-    utility::LogInfo("RenderModelToHBITMAP: begin file={} extension={}", filePath.string().c_str(), fileExt.c_str());
+    utility::LogInfo("RenderModelToHBITMAP: begin file={} extension={}", filePath.u8string().c_str(), fileExt.c_str());
 
     std::filesystem::path resourcePath = appPath;
     resourcePath += "resources";
@@ -583,14 +791,18 @@ HBITMAP RenderModelToHBITMAP(std::filesystem::path& appPath,
     if (!renderer)
     {
         utility::LogInfo("RenderModelToHBITMAP: renderer allocation failed for {} (extension={})",
-                         filePath.string().c_str(),
+                         filePath.u8string().c_str(),
                          fileExt.c_str());
         return 0;
     }
 
-    imagePath = imagePath.replace_extension("png");
+    // Always a new file in the temp folder: next to the model it could replace a texture
+    static volatile LONG s_imageCounter = 0;
+    imagePath = std::filesystem::temp_directory_path() /
+        (L"ncthumb_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()) + L"_" +
+         std::to_wstring(InterlockedIncrement(&s_imageCounter)) + L".png");
 
-    utility::LogInfo("[TEXTURE DEBUG] Loading model from: {}", filePath.string());
+    utility::LogInfo("[TEXTURE DEBUG] Loading model from: {}", filePath.u8string());
     
     try
     {
@@ -599,7 +811,7 @@ HBITMAP RenderModelToHBITMAP(std::filesystem::path& appPath,
         if (model_success)
         {
             utility::LogInfo("RenderModelToHBITMAP: model load succeeded for {} (extension={})",
-                             filePath.string().c_str(),
+                             filePath.u8string().c_str(),
                              fileExt.c_str());
             utility::LogInfo("[TEXTURE DEBUG] Model loaded successfully");
             utility::LogInfo("[TEXTURE DEBUG] Number of meshes: {}", loaded_model.meshes_.size());
@@ -624,7 +836,7 @@ HBITMAP RenderModelToHBITMAP(std::filesystem::path& appPath,
         else
         {
             utility::LogInfo("RenderModelToHBITMAP: model load failed for {} (extension={})",
-                             filePath.string().c_str(),
+                             filePath.u8string().c_str(),
                              fileExt.c_str());
             utility::LogInfo("[TEXTURE DEBUG] Model loading FAILED");
         }
@@ -650,7 +862,7 @@ HBITMAP RenderModelToHBITMAP(std::filesystem::path& appPath,
         {
             utility::LogInfo("[TEXTURE DEBUG] Adding model to scene...");
             NormalizeModel(loaded_model);
-            scene->AddModel(filePath.string(), loaded_model);
+            scene->AddModel(filePath.u8string(), loaded_model);
 
             // Lighting tweaks to better match glTF viewer
             scene->SetLighting(Open3DScene::LightingProfile::SOFT_SHADOWS,
@@ -681,9 +893,9 @@ HBITMAP RenderModelToHBITMAP(std::filesystem::path& appPath,
                 renderer->EndFrame();
 
                 if (img && img->HasData()) {
-                    if (!io::WriteImage(imagePath.string(), *img))
+                    if (!io::WriteImage(imagePath.u8string(), *img))
                     {
-                        utility::LogInfo("Thumbnail: failed writing temp image file {}", imagePath.string().c_str());
+                        utility::LogInfo("Thumbnail: failed writing temp image file {}", imagePath.u8string().c_str());
                         return 0;
                     }
                 } else {
@@ -691,7 +903,7 @@ HBITMAP RenderModelToHBITMAP(std::filesystem::path& appPath,
                     return 0;
                 }
 
-                utility::LogInfo("Thumbnail: writing temp image file {}", imagePath.string().c_str());
+                utility::LogInfo("Thumbnail: writing temp image file {}", imagePath.u8string().c_str());
 
                 Gdiplus::Bitmap* bitmap = Gdiplus::Bitmap::FromFile(imagePath.c_str(), 0);
                 if (bitmap)
@@ -710,7 +922,7 @@ HBITMAP RenderModelToHBITMAP(std::filesystem::path& appPath,
             else
             {
                 utility::LogInfo("Thumbnail: skipping render for {} because bounding box extent is zero",
-                                 filePath.string().c_str());
+                                 filePath.u8string().c_str());
                 return 0;
             }
         }
@@ -719,7 +931,7 @@ HBITMAP RenderModelToHBITMAP(std::filesystem::path& appPath,
     }
 
     utility::LogInfo("RenderModelToHBITMAP: completed file={} extension={} status={}",
-                     filePath.string().c_str(),
+                     filePath.u8string().c_str(),
                      fileExt.c_str(),
                      result ? "success" : "failed");
     return result;

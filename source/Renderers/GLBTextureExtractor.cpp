@@ -1,4 +1,5 @@
 #include "GLBTextureExtractor.h"
+#include <filesystem>
 #include <fstream>
 #include "json.hpp"
 #include "open3d/utility/Logging.h"
@@ -38,7 +39,7 @@ bool GLBTextureExtractor::ExtractTextures(
         return nullptr;
     };
 
-    std::ifstream file(glb_path, std::ios::binary);
+    std::ifstream file(std::filesystem::u8path(glb_path), std::ios::binary);
     if (!file.is_open()) {
         utility::LogWarning("[GLBTextureExtractor] Could not open file: {}", glb_path);
         return false;

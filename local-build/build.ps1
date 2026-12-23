@@ -59,7 +59,13 @@ $cl | Set-Content "$work\cl.rsp" -Encoding Unicode
   'Open3D.lib tbb12.lib libwebp.lib kernel32.lib user32.lib gdi32.lib gdiplus.lib shell32.lib shlwapi.lib'
   'ole32.lib oleaut32.lib uuid.lib advapi32.lib Ws2_32.lib') | Set-Content "$work\link.rsp" -Encoding Unicode
 
-"@call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul || exit /b 1`r`n@cl @cl.rsp || exit /b 1`r`n@link @link.rsp" |
+$px = "$src\ModelThumbnailProxy\ModelThumbnailProxy"
+@('/nologo /LD /MT /O2 /EHsc /std:c++17 /permissive- /sdl /W3 /DUNICODE /D_UNICODE'
+  "/Fo`"$work\proxy.obj`" /Fe`"$dist\ModelThumbnailProxy.dll`" `"$px.cpp`""
+  "/link /DEF:`"$px.def`" /IMPLIB:`"$work\proxy.lib`" ole32.lib shell32.lib shlwapi.lib uuid.lib user32.lib") |
+    Set-Content "$work\proxy.rsp" -Encoding Unicode
+
+"@call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul || exit /b 1`r`n@cl @cl.rsp || exit /b 1`r`n@link @link.rsp || exit /b 1`r`n@cl @proxy.rsp" |
     Set-Content "$work\compile.cmd" -Encoding Default
 Push-Location $work
 try { & "$env:ComSpec" /c .\compile.cmd; if ($LASTEXITCODE) { throw "Build failed ($LASTEXITCODE)" } } finally { Pop-Location }

@@ -475,23 +475,24 @@ STDMETHODIMP ModelThumbnail::Initialize(IStream* pstream, DWORD grfMode)
                         std::to_wstring(InterlockedIncrement(&s_requestCounter)));
                     m_filePath = m_filePath.replace_extension(inferredExt);
 
-                    myfile = fopen(m_filePath.string().c_str(), "wb+");
+                    myfile = _wfopen(m_filePath.c_str(), L"wb+");
+                    m_isTempCopy = (myfile != nullptr);
 
                     if (myfile)
                     {
                         size_t byteOut = fwrite(data, len, 1, myfile);
                         if (byteOut != 1)
                         {
-                            utility::LogInfo("Initialize(IStream): failed to write thumbnail temp file {}", m_filePath.string().c_str());
+                            utility::LogInfo("Initialize(IStream): failed to write thumbnail temp file {}", m_filePath.u8string().c_str());
                         }
 
                         fclose(myfile);
                     }
                     else
                     {
-                        utility::LogInfo("Initialize(IStream): could not open temp file for write {}", m_filePath.string().c_str());
+                        utility::LogInfo("Initialize(IStream): could not open temp file for write {}", m_filePath.u8string().c_str());
                     }
-                    utility::LogInfo("Initialize(IStream): temp model path prepared {}", m_filePath.string().c_str());
+                    utility::LogInfo("Initialize(IStream): temp model path prepared {}", m_filePath.u8string().c_str());
                 }
                 else
                 {
@@ -517,7 +518,7 @@ STDMETHODIMP ModelThumbnail::Initialize(IStream* pstream, DWORD grfMode)
 
         if (!NCrewsImageGen::ReadImageGenSettings(settingsFilePath, m_imageGenSettings))
         {
-            utility::LogInfo("Error loading settings from {}", settingsFilePath.string().c_str());
+            utility::LogInfo("Error loading settings from {}", settingsFilePath.u8string().c_str());
         }
 
         return S_OK;
@@ -559,7 +560,7 @@ STDMETHODIMP ModelThumbnail::GetThumbnail(UINT flag, HBITMAP* outHBITMAP, WTS_AL
         // Check if we have a valid file path
         if (m_filePath.empty() || !std::filesystem::exists(m_filePath))
         {
-            utility::LogInfo("GetThumbnail: invalid or missing file path {}", m_filePath.string().c_str());
+            utility::LogInfo("GetThumbnail: invalid or missing file path {}", m_filePath.u8string().c_str());
             return E_FAIL;
         }
 
@@ -567,7 +568,7 @@ STDMETHODIMP ModelThumbnail::GetThumbnail(UINT flag, HBITMAP* outHBITMAP, WTS_AL
         std::transform(fileExt.begin(), fileExt.end(), fileExt.begin(),
             [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
         utility::LogInfo("GetThumbnail: thumbnail attempt file={} extension={} requested_size={}px",
-                         m_filePath.string().c_str(),
+                         m_filePath.u8string().c_str(),
                          ToLogString(fileExt).c_str(),
                          flag);
 
@@ -577,11 +578,11 @@ STDMETHODIMP ModelThumbnail::GetThumbnail(UINT flag, HBITMAP* outHBITMAP, WTS_AL
                              ToLogString(fileExt).c_str());
         }
 
-        utility::LogInfo("GetThumbnail: rendering {} with extension {}", m_filePath.string().c_str(), ToLogString(fileExt).c_str());
+        utility::LogInfo("GetThumbnail: rendering {} with extension {}", m_filePath.u8string().c_str(), ToLogString(fileExt).c_str());
 
         if (fileExt == L".gltf")
         {
-            utility::LogInfo("GetThumbnail: GLTF thumbnail requests are intentionally unsupported due to external file dependencies ({}).", m_filePath.string().c_str());
+            utility::LogInfo("GetThumbnail: GLTF thumbnail requests are intentionally unsupported due to external file dependencies ({}).", m_filePath.u8string().c_str());
             return E_FAIL;
         }
 
@@ -591,15 +592,15 @@ STDMETHODIMP ModelThumbnail::GetThumbnail(UINT flag, HBITMAP* outHBITMAP, WTS_AL
         {
             *outHBITMAP = localBMP;
             res = S_OK;
-            utility::LogInfo("GetThumbnail: render succeeded for {}", m_filePath.string().c_str());
+            utility::LogInfo("GetThumbnail: render succeeded for {}", m_filePath.u8string().c_str());
         }
         else
         {
-            utility::LogInfo("GetThumbnail: render failed for {} (extension={})", m_filePath.string().c_str(), ToLogString(fileExt).c_str());
+            utility::LogInfo("GetThumbnail: render failed for {} (extension={})", m_filePath.u8string().c_str(), ToLogString(fileExt).c_str());
         }
 
-        // Only remove temp files (those in temp directory)
-        if (m_filePath.string().find(std::filesystem::temp_directory_path().string()) != std::string::npos)
+        // Never delete a file that this class did not create
+        if (m_isTempCopy)
         {
             try
             {
@@ -607,7 +608,7 @@ STDMETHODIMP ModelThumbnail::GetThumbnail(UINT flag, HBITMAP* outHBITMAP, WTS_AL
             }
             catch (const std::exception& e)
             {
-                utility::LogInfo("GetThumbnail: failed to remove temp file {} ({})", m_filePath.string().c_str(), e.what());
+                utility::LogInfo("GetThumbnail: failed to remove temp file {} ({})", m_filePath.u8string().c_str(), e.what());
             }
         }
     }
@@ -640,7 +641,7 @@ STDMETHODIMP ModelThumbnail::Initialize(LPCWSTR pszFilePath, DWORD grfMode)
         m_filePath = pszFilePath;
         const std::wstring fileExt = ToLowerWString(m_filePath.extension().wstring());
         utility::LogInfo("Initialize(IInitializeWithFile): file path {} extension {} grfMode {}",
-                         m_filePath.string().c_str(),
+                         m_filePath.u8string().c_str(),
                          ToLogString(fileExt).c_str(),
                          static_cast<unsigned long>(grfMode));
         if (!IsSupportedModelExtension(fileExt))
@@ -655,7 +656,7 @@ STDMETHODIMP ModelThumbnail::Initialize(LPCWSTR pszFilePath, DWORD grfMode)
         
         if (!NCrewsImageGen::ReadImageGenSettings(settingsFilePath, m_imageGenSettings))
         {
-            utility::LogInfo("Error loading settings from {}", settingsFilePath.string().c_str());
+            utility::LogInfo("Error loading settings from {}", settingsFilePath.u8string().c_str());
         }
         
         return S_OK;
@@ -686,7 +687,7 @@ STDMETHODIMP ModelThumbnail::Initialize(IShellItem* psi, DWORD grfMode)
             CoTaskMemFree(pszFilePath);
             const std::wstring fileExt = ToLowerWString(m_filePath.extension().wstring());
             utility::LogInfo("Initialize(IInitializeWithItem): file path {} extension {} grfMode {}",
-                             m_filePath.string().c_str(),
+                             m_filePath.u8string().c_str(),
                              ToLogString(fileExt).c_str(),
                              static_cast<unsigned long>(grfMode));
             if (!IsSupportedModelExtension(fileExt))
@@ -701,7 +702,7 @@ STDMETHODIMP ModelThumbnail::Initialize(IShellItem* psi, DWORD grfMode)
             
             if (!NCrewsImageGen::ReadImageGenSettings(settingsFilePath, m_imageGenSettings))
             {
-                utility::LogInfo("Error loading settings from {}", settingsFilePath.string().c_str());
+                utility::LogInfo("Error loading settings from {}", settingsFilePath.u8string().c_str());
             }
             
             return S_OK;

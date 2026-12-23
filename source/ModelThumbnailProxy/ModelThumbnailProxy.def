@@ -1,0 +1,4 @@
+LIBRARY ModelThumbnailProxy
+EXPORTS
+   DllCanUnloadNow      PRIVATE
+   DllGetClassObject    PRIVATE

@@ -7,7 +7,7 @@ if (-not (Test-Path "$PSScriptRoot\ModelShellExtension.dll")) { throw 'Run build
 $null = New-Item -ItemType Directory -Force $dst
 # Update: a DLL that Explorer has loaded cannot be overwritten, but it can be renamed.
 Get-ChildItem $dst -Filter '*.old-*' | Remove-Item -ErrorAction SilentlyContinue
-foreach ($n in 'ModelShellExtension.dll', 'Open3D.dll', 'tbb12.dll') {
+foreach ($n in 'ModelShellExtension.dll', 'ModelThumbnailProxy.dll', 'Open3D.dll', 'tbb12.dll') {
     if (Test-Path "$dst\$n") { Rename-Item "$dst\$n" "$n.old-$(Get-Date -Format yyyyMMddHHmmss)" }
 }
 Copy-Item "$PSScriptRoot\*" $dst -Recurse -Force
