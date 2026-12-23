@@ -29,6 +29,8 @@
 
 
 #include "Renderers/RenderGLTFToImage.h"
+#include <algorithm>
+#include <cmath>
 
 #ifndef NCRAFT_ENABLE_GLB_TEXTURE_EXTRACTOR
 #define NCRAFT_ENABLE_GLB_TEXTURE_EXTRACTOR 1
@@ -97,6 +99,73 @@ bool HasRenderableGeometry(const visualization::rendering::TriangleMeshModel& mo
     }
 
     return false;
+}
+
+// Moves the model to the origin and gives it a fixed size. Clipping planes, shadows and
+// ambient occlusion work in world units, so very large or very small models rendered blank.
+void NormalizeModel(visualization::rendering::TriangleMeshModel& model)
+{
+    constexpr double kTargetExtent = 10.0;
+    geometry::AxisAlignedBoundingBox bounds;
+    for (const auto& meshInfo : model.meshes_)
+    {
+        if (meshInfo.mesh && !meshInfo.mesh->IsEmpty())
+        {
+            bounds += meshInfo.mesh->GetAxisAlignedBoundingBox();
+        }
+    }
+
+    const double extent = bounds.GetMaxExtent();
+    if (!std::isfinite(extent) || (extent <= 0.0))
+    {
+        return;
+    }
+
+    const Eigen::Vector3d center = bounds.GetCenter();
+    const double scale = kTargetExtent / extent;
+    for (auto& meshInfo : model.meshes_)
+    {
+        if (meshInfo.mesh)
+        {
+            for (auto& vertex : meshInfo.mesh->vertices_)
+            {
+                vertex = (vertex - center) * scale;
+            }
+        }
+    }
+}
+
+// Places the camera along viewDirection, just far enough for the whole bounding box to fit.
+void FrameCamera(Open3DScene& scene, const Eigen::Vector3d& viewDirection, int width, int height)
+{
+    constexpr double kVerticalFov = 45.0;
+    constexpr double kMargin = 1.06;
+    const auto& bounds = scene.GetBoundingBox();
+    const Eigen::Vector3d center = bounds.GetCenter();
+    const double aspect = double(width) / double(height);
+    const double tanY = std::tan(kVerticalFov * 3.14159265358979323846 / 360.0) / kMargin;
+    const double tanX = tanY * aspect;
+
+    const Eigen::Vector3d toEye = viewDirection.normalized();
+    const Eigen::Vector3d right = Eigen::Vector3d(0, 1, 0).cross(toEye).normalized();
+    const Eigen::Vector3d up = toEye.cross(right);
+
+    double distance = 0.0;
+    for (const Eigen::Vector3d& corner : bounds.GetBoxPoints())
+    {
+        const Eigen::Vector3d offset = corner - center;
+        const double needed = std::max(std::abs(offset.dot(right)) / tanX, std::abs(offset.dot(up)) / tanY);
+        distance = std::max(distance, needed + offset.dot(toEye));
+    }
+
+    const double radius = 0.5 * bounds.GetExtent().norm();
+    const double nearPlane = std::max(distance - (1.1 * radius), distance * 0.01);
+    const double farPlane = distance + (4.0 * radius);
+    scene.GetCamera()->SetProjection(kVerticalFov, aspect, nearPlane, farPlane,
+                                     visualization::rendering::Camera::FovType::Vertical);
+
+    const Eigen::Vector3d eye = center + (toEye * distance);
+    scene.GetCamera()->LookAt(center.cast<float>(), eye.cast<float>(), Eigen::Vector3f(0, 1, 0));
 }
 
 bool LoadModelForRender(const std::filesystem::path& filePath,
@@ -395,6 +464,7 @@ UINT RenderModelToImage(FilamentRenderer* modelRenderer,
 
         if (scene)
         {
+            NormalizeModel(loaded_model);
             scene->AddModel(fileInfo.m_FileName.string(), loaded_model);
 
             // Lighting: soften and brighten slightly (IBL + sun)
@@ -412,19 +482,7 @@ UINT RenderModelToImage(FilamentRenderer* modelRenderer,
 
             if (bounds.GetMaxExtent() > 0.0f)
             {
-                scene->GetCamera()->CalcFarPlane(*scene->GetCamera(), bounds);
-                scene->GetCamera()->CalcNearPlane();
-
-                float max_dim = float(0.5 * bounds.GetMaxExtent());
-                Eigen::Vector3f center = bounds.GetCenter().cast<float>();
-                Eigen::Vector3f eye, up;
-
-                eye = Eigen::Vector3f(center.x() + (max_dim / 1.5f),
-                                      center.y() + (max_dim / 1.0f),
-                                      center.z() + (max_dim / 1.0f));
-                up = Eigen::Vector3f(0, 1, 0);
-
-                scene->GetCamera()->LookAt(center, eye, up);
+                FrameCamera(*scene, Eigen::Vector3d(1.0 / 1.5, 1.0, 1.0), width, height);
 
                 std::shared_ptr<geometry::Image> img;
                 auto callback = [&img](std::shared_ptr<geometry::Image> _img)
@@ -591,6 +649,7 @@ HBITMAP RenderModelToHBITMAP(std::filesystem::path& appPath,
         if (scene)
         {
             utility::LogInfo("[TEXTURE DEBUG] Adding model to scene...");
+            NormalizeModel(loaded_model);
             scene->AddModel(filePath.string(), loaded_model);
 
             // Lighting tweaks to better match glTF viewer
@@ -607,19 +666,7 @@ HBITMAP RenderModelToHBITMAP(std::filesystem::path& appPath,
 
             if (bounds.GetMaxExtent() > 0.0f)
             {
-                scene->GetCamera()->CalcFarPlane(*scene->GetCamera(), bounds);
-                scene->GetCamera()->CalcNearPlane();
-
-                float max_dim = float(0.65 * bounds.GetMaxExtent());
-                Eigen::Vector3f center = bounds.GetCenter().cast<float>();
-                Eigen::Vector3f eye, up;
-
-                eye = Eigen::Vector3f(center.x() + (max_dim / 1.25f),
-                                      center.y() + (max_dim / 1.0f),
-                                      center.z() + (max_dim / 1.0f));
-                up = Eigen::Vector3f(0, 1, 0);
-
-                scene->GetCamera()->LookAt(center, eye, up);
+                FrameCamera(*scene, Eigen::Vector3d(0.8, 1.0, 1.0), width, height);
 
                 std::shared_ptr<geometry::Image> img;
                 auto callback = [&img](std::shared_ptr<geometry::Image> _img)
