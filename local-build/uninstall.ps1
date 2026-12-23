@@ -8,7 +8,7 @@ $cls   = 'HKCU:\Software\Classes'
 Start-Process "$env:WINDIR\System32\regsvr32.exe" -ArgumentList '/s', '/u', "`"$dir\ModelShellExtension.dll`"" -Wait
 
 # Clean what the DLL's own unregister leaves behind, only where it points to this extension.
-$names = '.glb', '.gltf', '.stl', '.obj', '.3mf', 'glb_auto_file', 'gltf_auto_file', 'stl_auto_file', 'obj_auto_file', '3mf_auto_file'
+$names = '.glb', '.gltf', '.stl', '.obj', '.3mf', '.fbx', 'glb_auto_file', 'gltf_auto_file', 'stl_auto_file', 'obj_auto_file', '3mf_auto_file', 'fbx_auto_file'
 foreach ($n in $names) {
     foreach ($k in '{E357FCCD-A995-4576-B01F-234630154E96}', '{BB2E617C-0920-11D1-9A0B-00C04FC2D6C1}') {
         $p = "$cls\$n\ShellEx\$k"

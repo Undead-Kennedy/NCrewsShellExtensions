@@ -35,9 +35,8 @@ namespace NCrewsImageGen
 {
 
 std::vector<std::string> ModelFileExtensions{
-    ".gltf", ".glb", ".stl", ".obj", ".3mf",
-    ".GLTF", ".GLB", ".STL", ".OBJ", ".3MF"
-    // FBX support intentionally disabled.
+    ".gltf", ".glb", ".stl", ".obj", ".3mf", ".fbx",
+    ".GLTF", ".GLB", ".STL", ".OBJ", ".3MF", ".FBX"
 };
 std::vector<std::string> PointcloudFileExtensions{ ".las", ".laz", ".LAS", ".LAZ" };
 

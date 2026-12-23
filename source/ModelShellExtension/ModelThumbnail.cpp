@@ -59,7 +59,7 @@ bool IsSupportedModelExtension(const std::wstring& fileExtension)
 {
     const std::wstring extension = ToLowerWString(fileExtension);
     return (extension == L".glb") || (extension == L".gltf") || (extension == L".stl") ||
-           (extension == L".obj") || (extension == L".3mf");
+           (extension == L".obj") || (extension == L".3mf") || (extension == L".fbx");
 }
 
 size_t SkipUtf8Bom(const char* data, const size_t dataLength)
@@ -355,6 +355,13 @@ std::wstring InferStreamModelExtension(const char* data, const size_t dataLength
         return L".3mf";
     }
 
+    if (((dataLength >= 18) && (std::memcmp(data, "Kaydara FBX Binary", 18) == 0)) ||
+        ContainsIgnoreCase(data, std::min<size_t>(dataLength, 4096), "FBXHeaderExtension"))
+    {
+        outReason = "detected FBX signature";
+        return L".fbx";
+    }
+
     size_t firstNonWhitespace = SkipUtf8Bom(data, dataLength);
     firstNonWhitespace = FindFirstNonWhitespace(data, dataLength, firstNonWhitespace);
 
@@ -566,7 +573,7 @@ STDMETHODIMP ModelThumbnail::GetThumbnail(UINT flag, HBITMAP* outHBITMAP, WTS_AL
 
         if (!IsSupportedModelExtension(fileExt))
         {
-            utility::LogInfo("GetThumbnail: extension {} is not in supported set (.glb/.gltf/.stl/.obj/.3mf)",
+            utility::LogInfo("GetThumbnail: extension {} is not in supported set (.glb/.gltf/.stl/.obj/.3mf/.fbx)",
                              ToLogString(fileExt).c_str());
         }
 
@@ -638,7 +645,7 @@ STDMETHODIMP ModelThumbnail::Initialize(LPCWSTR pszFilePath, DWORD grfMode)
                          static_cast<unsigned long>(grfMode));
         if (!IsSupportedModelExtension(fileExt))
         {
-            utility::LogInfo("Initialize(IInitializeWithFile): extension {} is not in supported set (.glb/.gltf/.stl/.obj/.3mf)",
+            utility::LogInfo("Initialize(IInitializeWithFile): extension {} is not in supported set (.glb/.gltf/.stl/.obj/.3mf/.fbx)",
                              ToLogString(fileExt).c_str());
         }
         
@@ -684,7 +691,7 @@ STDMETHODIMP ModelThumbnail::Initialize(IShellItem* psi, DWORD grfMode)
                              static_cast<unsigned long>(grfMode));
             if (!IsSupportedModelExtension(fileExt))
             {
-                utility::LogInfo("Initialize(IInitializeWithItem): extension {} is not in supported set (.glb/.gltf/.stl/.obj/.3mf)",
+                utility::LogInfo("Initialize(IInitializeWithItem): extension {} is not in supported set (.glb/.gltf/.stl/.obj/.3mf/.fbx)",
                                  ToLogString(fileExt).c_str());
             }
             

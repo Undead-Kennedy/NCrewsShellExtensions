@@ -4,6 +4,7 @@ Changes in this fork, compared with [the original project](https://github.com/na
 
 - **Unique temp files** (`ModelThumbnail.cpp`): two thumbnails rendered at the same time could get the same temp file name, so one or both failed.
 - **Bounds check** (`GLBTextureExtractor.cpp`): a malformed `.glb` with a negative or overflowing buffer offset is now rejected instead of read out of bounds.
+- **FBX support**: thumbnails and the right-click menu now also cover `.fbx`. Textures stored in separate files are not shown in thumbnails.
 - **`local-build/`**: scripts that build against the official Open3D 0.19 package, with no hard-coded paths.
 
 ## Build and install

@@ -1,12 +1,16 @@
-# Installs the build next to this script for the current user (no admin rights needed).
+# Installs or updates the build next to this script for the current user (no admin rights needed).
 # By default .3mf thumbnails stay with the handler Windows already has; -Replace3mf takes them over.
 param([switch]$Replace3mf)
 $ErrorActionPreference = 'Stop'
 $dst = Join-Path $env:LOCALAPPDATA 'Programs\NCrews Model Shell Extension'
 if (-not (Test-Path "$PSScriptRoot\ModelShellExtension.dll")) { throw 'Run build.ps1 first, then dist\install.ps1.' }
-if (Test-Path $dst) { throw "Already installed. Run uninstall.ps1 and delete the folder first: $dst" }
-$null = New-Item -ItemType Directory $dst
-Copy-Item "$PSScriptRoot\*" $dst -Recurse
+$null = New-Item -ItemType Directory -Force $dst
+# Update: a DLL that Explorer has loaded cannot be overwritten, but it can be renamed.
+Get-ChildItem $dst -Filter '*.old-*' | Remove-Item -ErrorAction SilentlyContinue
+foreach ($n in 'ModelShellExtension.dll', 'Open3D.dll', 'tbb12.dll') {
+    if (Test-Path "$dst\$n") { Rename-Item "$dst\$n" "$n.old-$(Get-Date -Format yyyyMMddHHmmss)" }
+}
+Copy-Item "$PSScriptRoot\*" $dst -Recurse -Force
 
 $p = Start-Process "$env:WINDIR\System32\regsvr32.exe" -ArgumentList '/s', "`"$dst\ModelShellExtension.dll`"" -Wait -PassThru
 if ($p.ExitCode) { throw "regsvr32 failed ($($p.ExitCode))" }
